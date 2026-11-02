@@ -3,3 +3,4 @@ goapp/sbom/
 .env
 kind/sbom/
 agent/sbom/
+kind/up.log

@@ -53,4 +53,4 @@ spec:
   ports:
     - port: 80
       targetPort: 80
-      nodePort: 30080     # matches the port mapping in kind-cluster.yaml
+      nodePort: 30080     # matches the port mapping in cluster.yaml

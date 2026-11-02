@@ -4,6 +4,10 @@
 CLUSTER_NAME ?= sbom-demo
 NAMESPACE    ?= sbom-demo
 IMAGE        ?= guestbook:dev
+# Images the manifests use besides the app. Loaded from the local Docker cache so the node never pulls.
+EXTRA_IMAGES ?= postgres:18 nginx:1.28
+UP_LOG       ?= up.log
+PLATFORM     ?= $(shell docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null)
 KIND_CONFIG  ?= cluster.yaml
 MANIFESTS    ?= .
 ENV_FILE     ?= .env
@@ -12,14 +16,17 @@ SMOKE_URL    ?= http://localhost:8080
 KUBECTL      := kubectl --context kind-$(CLUSTER_NAME) -n $(NAMESPACE)
 
 .DEFAULT_GOAL := help
-.PHONY: help up cluster load namespace secret deploy smoke status down undeploy
+.PHONY: help up up-steps cluster load namespace secret deploy smoke status down undeploy
 
 ## help: list all targets
 help:
 	@awk '/^## [a-z-]+: /{ name=$$2; sub(/:$$/,"",name); d=$$0; sub(/^## [a-z-]+: /,"",d); printf "  %-12s %s\n", name, d }' $(MAKEFILE_LIST)
 
-## up: bring up the whole demo from nothing (cluster, load, namespace, secret, deploy)
+## up: bring up the whole demo from nothing (cluster, load, namespace, secret, deploy); output is also saved to $(UP_LOG)
 up:
+	@bash -o pipefail -c '$(MAKE) --no-print-directory up-steps 2>&1 | tee $(UP_LOG)'
+
+up-steps:
 	@echo "==> Bringing up the demo: cluster '$(CLUSTER_NAME)', namespace '$(NAMESPACE)', image $(IMAGE)"
 	@$(MAKE) --no-print-directory cluster
 	@$(MAKE) --no-print-directory load
@@ -39,12 +46,21 @@ cluster:
 	@echo "==> Waiting for the cluster node to be Ready"
 	@kubectl --context kind-$(CLUSTER_NAME) wait --for=condition=Ready node --all --timeout=120s
 
-## load: load the already-built app image into the kind cluster
+## load: load the app image and the Postgres/nginx images from the local Docker cache into the kind cluster
 load:
 	@docker image inspect $(IMAGE) >/dev/null 2>&1 || { \
 	  echo "ERROR: image $(IMAGE) not found. Build it first, e.g.: docker build -t $(IMAGE) ../goapp" >&2; exit 1; }
+	@for img in $(EXTRA_IMAGES); do \
+	  docker image inspect $$img >/dev/null 2>&1 || { \
+	    echo "ERROR: image $$img not found locally. Pull it while online: docker pull $$img" >&2; exit 1; }; \
+	done
 	@echo "==> Loading $(IMAGE) into kind cluster '$(CLUSTER_NAME)'"
 	@kind load docker-image $(IMAGE) --name $(CLUSTER_NAME)
+	@# Multi-platform images fail `kind load docker-image` (ctr wants every platform's blobs), so save one platform.
+	@echo "==> Loading $(EXTRA_IMAGES) ($(PLATFORM)) into kind cluster '$(CLUSTER_NAME)'"
+	@tmp=$$(mktemp) && trap 'rm -f $$tmp' EXIT && \
+	  docker save --platform $(PLATFORM) $(EXTRA_IMAGES) -o $$tmp && \
+	  kind load image-archive $$tmp --name $(CLUSTER_NAME)
 
 ## namespace: create the namespace if it does not exist
 namespace:
