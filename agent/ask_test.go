@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -71,6 +73,31 @@ func TestLoopStopsAfterMaxIterations(t *testing.T) {
 	}
 	if len(seen) != maxIterations {
 		t.Fatalf("model called %d times, want %d", len(seen), maxIterations)
+	}
+}
+
+func TestLoadAPIKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "key")
+	for _, tc := range []struct {
+		name, path, content, want string
+		wantErr                   bool
+	}{
+		{name: "env only", want: "from-env"},
+		{name: "file wins, newline trimmed", path: file, content: "from-file\n", want: "from-file"},
+		{name: "empty file", path: file, content: "\n", wantErr: true},
+		{name: "missing file", path: file + "-missing", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(file, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LLM_API_KEY", "from-env")
+			t.Setenv("LLM_API_KEY_FILE", tc.path)
+			got, err := loadAPIKey()
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("got %q, %v", got, err)
+			}
+		})
 	}
 }
 

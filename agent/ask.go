@@ -26,7 +26,7 @@ type toolSource interface {
 	Call(ctx context.Context, name string, args map[string]any) (string, error)
 }
 
-// askConfig is read from the environment once at startup.
+// askConfig is read once at startup.
 type askConfig struct {
 	APIKey     string
 	BaseURL    string
@@ -35,14 +35,36 @@ type askConfig struct {
 	MCPURL     string
 }
 
-func loadConfig() askConfig {
+func loadConfig() (askConfig, error) {
+	key, err := loadAPIKey()
+	if err != nil {
+		return askConfig{}, err
+	}
 	return askConfig{
-		APIKey:     os.Getenv("LLM_API_KEY"),
+		APIKey:     key,
 		BaseURL:    envOr("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai"),
 		Model:      envOr("LLM_MODEL", "gemini-3.5-flash-lite"),
 		PromptFile: os.Getenv("SYSTEM_PROMPT_FILE"),
 		MCPURL:     envOr("MCP_SERVER_URL", "http://guestbook-mcp:8081/mcp"),
+	}, nil
+}
+
+// loadAPIKey reads the key from the file named by LLM_API_KEY_FILE if that is
+// set, otherwise from LLM_API_KEY.
+func loadAPIKey() (string, error) {
+	path := os.Getenv("LLM_API_KEY_FILE")
+	if path == "" {
+		return os.Getenv("LLM_API_KEY"), nil
 	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("reading API key file: %w", err)
+	}
+	key := strings.TrimSpace(string(b))
+	if key == "" {
+		return "", fmt.Errorf("API key file %s is empty", path)
+	}
+	return key, nil
 }
 
 // askHandler serves POST /ask {"question": "..."} -> {"answer": "..."}.
@@ -50,7 +72,7 @@ func askHandler(cfg askConfig) http.HandlerFunc {
 	model := &llm{baseURL: cfg.BaseURL, apiKey: cfg.APIKey, model: cfg.Model, client: &http.Client{Timeout: 60 * time.Second}}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if cfg.APIKey == "" {
-			writeError(w, http.StatusServiceUnavailable, "the agent is not configured: LLM_API_KEY is not set")
+			writeError(w, http.StatusServiceUnavailable, "the agent is not configured: no LLM_API_KEY_FILE or LLM_API_KEY")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)

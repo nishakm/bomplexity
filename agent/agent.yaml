@@ -22,9 +22,11 @@ spec:
       labels:
         app: guestbook-mcp
     spec:
+      automountServiceAccountToken: false # don't use the default token
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        runAsGroup: 10001
       containers:
         - name: guestbook-mcp
           image: guestbook-mcp:v1
@@ -42,6 +44,11 @@ spec:
             httpGet:
               path: /healthz
               port: 8081
+          securityContext: # container level restrictions
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+            readOnlyRootFilesystem: true
 ---
 apiVersion: v1
 kind: Service
@@ -68,9 +75,12 @@ spec:
       labels:
         app: guestbook-agent
     spec:
+      automountServiceAccountToken: false # don't use the default token
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001 # lets the agent read the mounted secret file
       containers:
         - name: guestbook-agent
           image: guestbook-agent:v1
@@ -84,14 +94,14 @@ spec:
               value: gemini-3.5-flash-lite
             - name: SYSTEM_PROMPT_FILE
               value: /etc/agent/system-prompt.txt
-            - name: LLM_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: llm-credentials
-                  key: LLM_API_KEY
+            - name: LLM_API_KEY_FILE # a path, not the key
+              value: /etc/secrets/llm-api-key
           volumeMounts:
             - name: prompt
               mountPath: /etc/agent
+              readOnly: true
+            - name: llm-key
+              mountPath: /etc/secrets
               readOnly: true
           readinessProbe:
             httpGet:
@@ -101,10 +111,22 @@ spec:
             httpGet:
               path: /healthz
               port: 8082
+          securityContext: # container level restrictions
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+            readOnlyRootFilesystem: true
       volumes:
         - name: prompt
           configMap:
             name: agent-prompt
+        - name: llm-key
+          secret:
+            secretName: llm-credentials
+            defaultMode: 0440 # readable by root and the fsGroup only
+            items:
+              - key: LLM_API_KEY
+                path: llm-api-key # file name inside the mount
 ---
 apiVersion: v1
 kind: Service
@@ -126,7 +148,7 @@ metadata:
 data:
   default.conf: |
     server {
-      listen 80;
+      listen 8080;
       location = /ask {
         proxy_pass http://guestbook-agent:80;
         proxy_set_header Host $host;
@@ -138,3 +160,80 @@ data:
         proxy_set_header X-Real-IP $remote_addr;
       }
     }
+---
+# Network policies: additions to the default-deny rules in ../kind/netpol.yaml,
+# one egress + one ingress rule per hop.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-nginx-to-guestbook-agent}
+spec:
+  podSelector: {matchLabels: {app: nginx}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: guestbook-agent}}}]
+      ports: [{port: 8082}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-guestbook-agent-from-nginx}
+spec:
+  podSelector: {matchLabels: {app: guestbook-agent}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: nginx}}}]
+      ports: [{port: 8082}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-guestbook-agent-to-guestbook-mcp}
+spec:
+  podSelector: {matchLabels: {app: guestbook-agent}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: guestbook-mcp}}}]
+      ports: [{port: 8081}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-guestbook-mcp-from-guestbook-agent}
+spec:
+  podSelector: {matchLabels: {app: guestbook-mcp}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: guestbook-agent}}}]
+      ports: [{port: 8081}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-guestbook-mcp-to-guestbook}
+spec:
+  podSelector: {matchLabels: {app: guestbook-mcp}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: guestbook}}}]
+      ports: [{port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-guestbook-from-guestbook-mcp}
+spec:
+  podSelector: {matchLabels: {app: guestbook}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: guestbook-mcp}}}]
+      ports: [{port: 8080}]
+---
+# The model API is outside the cluster. NetworkPolicy cannot match host names,
+# so allow HTTPS to public addresses only (not to private ranges).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-guestbook-agent-to-model-api}
+spec:
+  podSelector: {matchLabels: {app: guestbook-agent}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [{port: 443}]

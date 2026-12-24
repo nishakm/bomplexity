@@ -11,9 +11,12 @@ import (
 )
 
 func main() {
-	cfg := loadConfig()
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
 	if cfg.APIKey == "" {
-		log.Print("warning: LLM_API_KEY is not set; /ask will answer 503")
+		log.Print("warning: neither LLM_API_KEY_FILE nor LLM_API_KEY is set; /ask will answer 503")
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

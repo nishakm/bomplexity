@@ -75,6 +75,11 @@ agent-down:
 	@$(KUBECTL) apply -f $(KIND_DIR)/nginx.yaml
 	@$(KUBECTL) rollout restart deployment/nginx
 	@$(KUBECTL) rollout status deployment/nginx --timeout=120s
+	@# Connections can still drop briefly after the rollout, so wait for 5 good answers in a row.
+	@ok=0; for i in $$(seq 1 120); do \
+	  if curl -fsS -m 2 -o /dev/null $(URL)/healthz 2>/dev/null; then ok=$$((ok+1)); else ok=0; fi; \
+	  [ $$ok -ge 5 ] && { echo "==> v1 demo is answering at $(URL)"; exit 0; }; sleep 0.3; \
+	done; echo "ERROR: $(URL)/healthz did not become ready" >&2; exit 1
 
 ## reset-entries: truncate the guestbook and seed 4 friendly entries
 reset-entries:
