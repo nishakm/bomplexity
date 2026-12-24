@@ -22,7 +22,7 @@ KUBECTL      := kubectl --context kind-$(CLUSTER_NAME) -n $(NAMESPACE)
 help:
 	@awk '/^## [a-z-]+: /{ name=$$2; sub(/:$$/,"",name); d=$$0; sub(/^## [a-z-]+: /,"",d); printf "  %-12s %s\n", name, d }' $(MAKEFILE_LIST)
 
-## up: bring up the whole demo from nothing (cluster, load, namespace, secret, deploy); output is also saved to $(UP_LOG)
+## up: bring up the whole demo from nothing (cluster, load, deploy); output is also saved to $(UP_LOG)
 up:
 	@bash -o pipefail -c '$(MAKE) --no-print-directory up-steps 2>&1 | tee $(UP_LOG)'
 
@@ -30,8 +30,6 @@ up-steps:
 	@echo "==> Bringing up the demo: cluster '$(CLUSTER_NAME)', namespace '$(NAMESPACE)', image $(IMAGE)"
 	@$(MAKE) --no-print-directory cluster
 	@$(MAKE) --no-print-directory load
-	@$(MAKE) --no-print-directory namespace
-	@$(MAKE) --no-print-directory secret
 	@$(MAKE) --no-print-directory deploy
 	@echo "==> Demo is up at $(SMOKE_URL). Check it with: make smoke"
 
@@ -67,20 +65,24 @@ namespace:
 	@echo "==> Ensuring namespace '$(NAMESPACE)' exists"
 	@kubectl --context kind-$(CLUSTER_NAME) create namespace $(NAMESPACE) --dry-run=client -o yaml \
 	  | kubectl --context kind-$(CLUSTER_NAME) apply -f -
+	@kubectl --context kind-$(CLUSTER_NAME) label namespace $(NAMESPACE) --overwrite \
+		pod-security.kubernetes.io/warn=restricted \
+		pod-security.kubernetes.io/enforce=restricted
 
-## secret: create/update the db-credentials Secret from .env
+## secret: create/update the db-credentials Secret from POSTGRES_PASSWORD in .env
 secret:
 	@test -f $(ENV_FILE) || { \
 	  echo "ERROR: $(ENV_FILE) not found. Create it with: cp .env.example $(ENV_FILE)  (then set a password)" >&2; exit 1; }
-	@for k in POSTGRES_PASSWORD DATABASE_URL; do \
-	  grep -q "^$$k=." $(ENV_FILE) || { echo "ERROR: $(ENV_FILE) has no value for $$k (see .env.example)" >&2; exit 1; }; \
-	done
+	@grep -q "^POSTGRES_PASSWORD=." $(ENV_FILE) || { \
+	  echo "ERROR: $(ENV_FILE) has no value for POSTGRES_PASSWORD (see .env.example)" >&2; exit 1; }
 	@echo "==> Applying Secret db-credentials from $(ENV_FILE)"
-	@$(KUBECTL) create secret generic db-credentials --from-env-file=$(ENV_FILE) --dry-run=client -o yaml \
+	@# Only the password goes in the Secret, whatever else is in the file.
+	@grep "^POSTGRES_PASSWORD=" $(ENV_FILE) \
+	  | $(KUBECTL) create secret generic db-credentials --from-env-file=/dev/stdin --dry-run=client -o yaml \
 	  | $(KUBECTL) apply -f -
 
-## deploy: apply Postgres, wait for it, then apply the app and nginx and wait for them
-deploy:
+## deploy: ensure namespace + secret, apply Postgres, wait for it, then apply the app, nginx and policies (undoes undeploy)
+deploy: namespace secret
 	@echo "==> Deploying Postgres"
 	@$(KUBECTL) apply -f $(MANIFESTS)/postgres.yaml
 	@echo "==> Waiting for Postgres to be ready (up to 3 min)"
@@ -90,7 +92,7 @@ deploy:
 	@echo "==> Waiting for Postgres to accept TCP connections"
 	@$(KUBECTL) exec postgres-0 -- sh -c 'for i in $$(seq 1 60); do pg_isready -q -h 127.0.0.1 -U guestbook && exit 0; sleep 1; done; echo "Postgres never accepted TCP connections" >&2; exit 1'
 	@echo "==> Deploying the app and nginx"
-	@$(KUBECTL) apply -f $(MANIFESTS)/app.yaml -f $(MANIFESTS)/nginx.yaml
+	@$(KUBECTL) apply -f $(MANIFESTS)/app.yaml -f $(MANIFESTS)/nginx.yaml -f $(MANIFESTS)/netpol.yaml
 	@$(KUBECTL) set image deployment/guestbook guestbook=$(IMAGE)
 	@echo "==> Waiting for the app to roll out (up to 2 min)"
 	@$(KUBECTL) rollout status deployment/guestbook --timeout=120s

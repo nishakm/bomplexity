@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -29,6 +31,40 @@ func TestMemoryStore(t *testing.T) {
 	got, _ := s.List(ctx)
 	if len(got) != 2 || got[0].Name != "ann" {
 		t.Fatalf("unexpected list %+v", got)
+	}
+}
+
+func TestPostgresConfigPassword(t *testing.T) {
+	const noPassword = "postgres://guestbook@db:5432/guestbook"
+	const withPassword = "postgres://guestbook:from-url@db:5432/guestbook"
+	write := func(content string) string {
+		path := filepath.Join(t.TempDir(), "password")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name, url, file, want string
+		wantErr               bool
+	}{
+		{name: "url only", url: withPassword, want: "from-url"},
+		{name: "file", url: noPassword, file: write("s3cret"), want: "s3cret"},
+		{name: "file overrides url", url: withPassword, file: write("s3cret"), want: "s3cret"},
+		{name: "trailing newline", url: noPassword, file: write("s3cret\n"), want: "s3cret"},
+		{name: "special characters", url: noPassword, file: write("p@ss/w:rd #%"), want: "p@ss/w:rd #%"},
+		{name: "empty file", url: noPassword, file: write("\n"), wantErr: true},
+		{name: "missing file", url: noPassword, file: "/does/not/exist", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := postgresConfig(tc.url, tc.file)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.ConnConfig.Password != tc.want {
+				t.Fatalf("password = %q, want %q", cfg.ConnConfig.Password, tc.want)
+			}
+		})
 	}
 }
 

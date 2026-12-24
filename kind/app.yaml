@@ -12,9 +12,12 @@ spec:
       labels:
         app: guestbook
     spec:
+      automountServiceAccountToken: false # don't use the default token
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001 # lets the app read the mounted secret file
       containers:
         - name: guestbook
           image: guestbook:dev
@@ -22,11 +25,14 @@ spec:
           ports:
             - containerPort: 8080
           env:
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: db-credentials
-                  key: DATABASE_URL
+            - name: DATABASE_URL # no password here, so it is not a secret
+              value: postgres://guestbook@postgres:5432/guestbook?sslmode=disable
+            - name: POSTGRES_PASSWORD_FILE # a path, not the password
+              value: /etc/secrets/postgres-password
+          volumeMounts:
+            - name: db-password
+              mountPath: /etc/secrets
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -35,6 +41,19 @@ spec:
             httpGet:
               path: /healthz
               port: 8080
+          securityContext: # container level restrictions
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+            readOnlyRootFilesystem: true
+      volumes:
+        - name: db-password
+          secret:
+            secretName: db-credentials
+            defaultMode: 0440 # readable by root and the fsGroup only
+            items:
+              - key: POSTGRES_PASSWORD
+                path: postgres-password # file name inside the mount
 ---
 apiVersion: v1
 kind: Service

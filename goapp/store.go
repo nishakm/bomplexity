@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,8 +62,37 @@ const schema = `CREATE TABLE IF NOT EXISTS entries (
 	created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`
 
-func NewPostgresStore(ctx context.Context, url string) (*PostgresStore, error) {
-	pool, err := pgxpool.New(ctx, url)
+// postgresConfig parses the connection URL. If passwordFile is not empty, the
+// password is read from that file and replaces any password in the URL.
+func postgresConfig(url, passwordFile string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	if passwordFile == "" {
+		return cfg, nil
+	}
+	data, err := os.ReadFile(passwordFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading password file: %w", err)
+	}
+	// Editors and `echo` often add a newline that is not part of the password.
+	password := strings.TrimRight(string(data), "\r\n")
+	if password == "" {
+		return nil, fmt.Errorf("password file %s is empty", passwordFile)
+	}
+	cfg.ConnConfig.Password = password
+	return cfg, nil
+}
+
+// NewPostgresStore connects to Postgres. passwordFile may be empty, in which
+// case the password (if any) comes from the URL.
+func NewPostgresStore(ctx context.Context, url, passwordFile string) (*PostgresStore, error) {
+	cfg, err := postgresConfig(url, passwordFile)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

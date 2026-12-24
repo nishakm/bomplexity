@@ -43,10 +43,12 @@ func main() {
 }
 
 // openStore uses Postgres when DATABASE_URL is set, otherwise memory.
+// POSTGRES_PASSWORD_FILE optionally names a file holding the password, so that
+// it does not have to be in DATABASE_URL.
 func openStore(ctx context.Context) (Store, error) {
 	if url := os.Getenv("DATABASE_URL"); url != "" {
 		log.Print("using Postgres store")
-		return NewPostgresStore(ctx, url)
+		return NewPostgresStore(ctx, url, os.Getenv("POSTGRES_PASSWORD_FILE"))
 	}
 	log.Print("DATABASE_URL not set: using in-memory store")
 	return NewMemoryStore(), nil

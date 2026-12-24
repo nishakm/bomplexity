@@ -47,6 +47,14 @@ on startup):
 DATABASE_URL=postgres://user:pass@localhost:5432/dbname ./bin/guestbook
 ```
 
+To keep the password out of the environment, leave it out of the URL and put it
+in a file (this overrides any password in the URL):
+
+```
+DATABASE_URL=postgres://user@localhost:5432/dbname \
+  POSTGRES_PASSWORD_FILE=/path/to/password ./bin/guestbook
+```
+
 Try it (use the port you started on; `make run` uses 18080):
 
 ```

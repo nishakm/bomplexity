@@ -24,6 +24,12 @@ spec:
       labels:
         app: postgres
     spec:
+      automountServiceAccountToken: false # don't use the default token
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
       containers:
         - name: postgres
           image: postgres:18
@@ -35,19 +41,40 @@ spec:
               value: guestbook
             - name: POSTGRES_DB
               value: guestbook
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: db-credentials
-                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_PASSWORD_FILE # a path, not the password
+              value: /etc/secrets/postgres-password
           volumeMounts:
+            - name: db-password
+              mountPath: /etc/secrets
+              readOnly: true
             - name: data
               mountPath: /var/lib/postgresql
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "guestbook"]
             initialDelaySeconds: 5
             periodSeconds: 5
+          securityContext: # container level restrictions
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+            readOnlyRootFilesystem: true # requires volumnMounts run and tmp
+      volumes:
+        - name: db-password
+          secret:
+            secretName: db-credentials
+            defaultMode: 0440 # readable by root and the fsGroup only
+            items:
+              - key: POSTGRES_PASSWORD
+                path: postgres-password # file name inside the mount
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data
